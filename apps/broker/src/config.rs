@@ -54,6 +54,9 @@ pub struct Config {
     /// Per-host PNG images shown in client host lists. Absent = off.
     #[serde(default)]
     pub thumbnails: Option<ThumbnailConfig>,
+    /// Per-host hardware labels shown in client host lists. Absent = off.
+    #[serde(default)]
+    pub host_info: Option<HostInfoConfig>,
 }
 
 /// `[admin]`: the local status API (`admin.rs`). Never reachable over TCP.
@@ -80,6 +83,13 @@ fn d_admin_user() -> String {
 #[serde(deny_unknown_fields)]
 pub struct ThumbnailConfig {
     pub directory: PathBuf,
+}
+
+/// `[host_info]`: a JSON file of per-host hardware labels (`host_info.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostInfoConfig {
+    pub file: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -726,6 +736,11 @@ impl Config {
         if let Some(t) = &self.thumbnails {
             if !t.directory.is_absolute() {
                 bail!("thumbnails.directory must be absolute");
+            }
+        }
+        if let Some(h) = &self.host_info {
+            if !h.file.is_absolute() {
+                bail!("host_info.file must be absolute");
             }
         }
         if let Some(updates) = &self.client_updates {

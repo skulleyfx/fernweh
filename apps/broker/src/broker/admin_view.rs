@@ -31,6 +31,7 @@ pub struct AdminHost {
     pub grants: Vec<AdminGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_sha256: Option<String>,
+    pub specs: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,6 +82,7 @@ impl Broker {
                 connected_users: self.connected_users(&h.fqdn),
                 grants: Vec::new(),
                 image_sha256: e.image_sha256,
+                specs: e.specs,
             });
         }
         let st = self.st.lock().unwrap();
@@ -147,6 +149,13 @@ impl Broker {
     pub async fn invalidate_caches(&self) {
         *self.view.lock().await = None;
         self.users.lock().unwrap().clear();
+    }
+
+    /// Re-read the `[host_info]` file (no-op when not configured).
+    pub fn reload_host_info(&self) {
+        if let Some(h) = &self.cfg.host_info {
+            *self.specs.write().unwrap() = crate::host_info::load(&h.file);
+        }
     }
 
     /// Seconds the directory view may be served from cache.

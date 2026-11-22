@@ -28,6 +28,7 @@ pub mod probe;
 pub mod ratelimit;
 pub mod relay;
 pub mod sessions;
+pub mod host_info;
 pub mod thumbs;
 pub mod totp;
 pub mod updates;

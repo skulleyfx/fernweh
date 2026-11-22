@@ -130,6 +130,8 @@ pub struct HostEntry {
     /// SHA-256 (hex) of the host's image, present only when a valid one is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_sha256: Option<String>,
+    /// Short hardware label from `[host_info]`; `null` when none is known.
+    pub specs: Option<String>,
 }
 
 /// `GET /v1/hosts/{id}/image`: a small PNG, base64 inside the usual JSON.
@@ -384,6 +386,8 @@ pub struct Broker {
     /// Enrolment password proofs per user in the last 24 h (`enrol.daily_cap`).
     enrol_daily: Mutex<HashMap<String, std::collections::VecDeque<Instant>>>,
     thumbs: Option<crate::thumbs::Thumbs>,
+    /// Hardware labels by host id, loaded from `[host_info].file`.
+    specs: RwLock<HashMap<String, String>>,
 }
 
 const PROMPTS: [Prompt; 2] = [
@@ -445,6 +449,7 @@ impl Broker {
         let direct_nets = cfg.routing.direct_nets();
         let passkey_rp_id = cfg.passkey.rp_id(&cfg.kerberos.realm);
         let thumbs = cfg.thumbnails.as_ref().map(|t| crate::thumbs::Thumbs::new(t.directory.clone()));
+        let specs = cfg.host_info.as_ref().map(|h| crate::host_info::load(&h.file)).unwrap_or_default();
         Arc::new(Broker {
             cfg,
             diagnostic_writer: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -460,6 +465,7 @@ impl Broker {
             enrol: Mutex::new(HashMap::new()),
             enrol_daily: Mutex::new(HashMap::new()),
             thumbs,
+            specs: RwLock::new(specs),
         })
     }
 
@@ -1401,6 +1407,7 @@ impl Broker {
                 .filter(|cfg| cfg.hosts.contains_key(fqdn)).map(|_| true),
             reason: reason.map(str::to_string),
             image_sha256: self.thumbs.as_ref().and_then(|t| t.image(fqdn)).map(|i| i.sha256.clone()),
+            specs: self.specs.read().unwrap().get(fqdn).cloned(),
         }
     }
 

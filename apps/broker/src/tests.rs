@@ -382,8 +382,8 @@ async fn auth_flow_and_reply_shapes() {
     assert_eq!(
         j,
         serde_json::json!({"hosts":[
-            {"id":WS1,"name":"ws1","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null},
-            {"id":WS2,"name":"ws2","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null}
+            {"id":WS1,"name":"ws1","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null},
+            {"id":WS2,"name":"ws2","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null}
         ]})
     );
 
@@ -2197,6 +2197,7 @@ async fn admin_status_lists_every_host_with_presence_grants_and_sessions() {
     assert_eq!(ws1["grants"][0]["client"], "203.0.113.7");
     assert!(ws1["grants"][0]["expires_in"].as_u64().unwrap() <= 30);
     assert!(ws1.get("image_sha256").is_none());
+    assert!(ws1["specs"].is_null());
     assert_eq!(ws2["connected_users"], serde_json::json!([]));
     assert_eq!(ws2["grants"], serde_json::json!([]));
     assert_eq!(j["sessions"].as_array().unwrap().len(), 1);
@@ -2304,7 +2305,7 @@ fn admin_bind_refuses_foreign_files_and_unknown_users() {
 #[test]
 fn admin_and_thumbnail_config_is_optional_and_validated() {
     let c = test_config();
-    assert!(c.admin.is_none() && c.thumbnails.is_none());
+    assert!(c.admin.is_none() && c.thumbnails.is_none() && c.host_info.is_none());
     let base = include_str!("../packaging/broker.toml.example");
     let with = |v: &str| Config::parse(&format!("{base}\n{v}\n"));
     let c = with("[admin]\nsocket = \"/run/plank-broker-admin/admin.sock\"").unwrap();
@@ -2313,6 +2314,51 @@ fn admin_and_thumbnail_config_is_optional_and_validated() {
     assert!(with("[admin]\nsocket = \"/run/x.sock\"\nbogus = 1").is_err());
     assert!(with("[thumbnails]\ndirectory = \"/var/lib/plank-thumbs\"").is_ok());
     assert!(with("[thumbnails]\ndirectory = \"thumbs\"").is_err());
+    assert!(with("[host_info]\nfile = \"/etc/plank-broker/host-specs.json\"").is_ok());
+    assert!(with("[host_info]\nfile = \"specs.json\"").is_err());
+    assert!(with("[host_info]\nfile = \"/x.json\"\nbogus = 1").is_err());
+}
+
+fn harness_specs(file: &std::path::Path) -> H {
+    let file = file.to_path_buf();
+    harness_cfg(FakeKerberos::new(&[("anna", "secret123456"), ("bob", "hunter2654321")]), move |cfg| {
+        cfg.host_info = Some(crate::config::HostInfoConfig { file });
+    })
+}
+
+#[tokio::test]
+async fn host_specs_load_at_start_reload_on_refresh_and_survive_bad_files() {
+    let d = thumb_dir();
+    let f = d.join("specs.json");
+    std::fs::write(&f, format!(r#"{{"{WS1}":{{"cpu":"c","ram_gb":128,"label":"Ryzen 9 7950X | 128 GB"}}}}"#)).unwrap();
+    let h = harness_specs(&f);
+    let token = h.login().await;
+    let listed = || async { serde_json::to_value(h.b.list_hosts(IP, &token).await.unwrap()).unwrap() };
+    let j = listed().await;
+    assert_eq!(j["hosts"][0]["specs"], "Ryzen 9 7950X | 128 GB");
+    assert!(j["hosts"][1]["specs"].is_null());
+
+    // Changed on disk: nothing happens until the admin refresh.
+    std::fs::write(&f, format!(r#"{{"{WS2}":{{"label":"Other"}}}}"#)).unwrap();
+    assert_eq!(listed().await["hosts"][0]["specs"], "Ryzen 9 7950X | 128 GB");
+    let app = crate::admin::router(h.b.clone());
+    assert_eq!(admin_get(&app, "POST", "/v1/admin/refresh").await.0, StatusCode::OK);
+    let j = listed().await;
+    assert!(j["hosts"][0]["specs"].is_null());
+    assert_eq!(j["hosts"][1]["specs"], "Other");
+
+    // A bad file gives no specs and never breaks the list or a restart.
+    std::fs::write(&f, "{ not json").unwrap();
+    assert_eq!(admin_get(&app, "POST", "/v1/admin/refresh").await.0, StatusCode::OK);
+    let j = listed().await;
+    assert!(j["hosts"][0]["specs"].is_null() && j["hosts"][1]["specs"].is_null());
+    let h2 = harness_specs(&f);
+    let t2 = h2.login().await;
+    assert!(h2.b.list_hosts(IP, &t2).await.unwrap().hosts[0].specs.is_none());
+    let h3 = harness_specs(&d.join("missing.json"));
+    let t3 = h3.login().await;
+    assert_eq!(h3.b.list_hosts(IP, &t3).await.unwrap().hosts.len(), 2);
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 // ------------------------------------------------------------ host images

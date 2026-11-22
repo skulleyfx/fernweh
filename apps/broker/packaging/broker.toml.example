@@ -201,3 +201,11 @@ device_proof_skew_secs = 60
 # per side and at most 128 KiB; anything else is ignored.
 # [thumbnails]
 # directory = "/var/lib/plank-thumbs"
+
+# --- OPTIONAL: hardware label per host in client host lists ---
+# Absent = off (`specs` is always null). A JSON object keyed by host id (the FQDN);
+# each value needs a `label` string, e.g. {"ws1.example.org":{"label":"Ryzen 9 7950X | 128 GB | RTX 4090"}}.
+# Other keys are ignored. Read at start-up and on POST /v1/admin/refresh; a missing
+# or invalid file is logged and ignored. File at most 1 MiB, labels 120 characters.
+# [host_info]
+# file = "/etc/plank-broker/host-specs.json"

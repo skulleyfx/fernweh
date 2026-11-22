@@ -7,7 +7,7 @@
 //!
 //! * `GET  /v1/admin/status`      every directory host with probe, presence and grants
 //! * `GET  /v1/admin/users/{sam}` what the broker would list for that user
-//! * `POST /v1/admin/refresh`     drop the view and user caches
+//! * `POST /v1/admin/refresh`     drop the view and user caches, reload host specs
 
 use std::ffi::CString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -46,6 +46,7 @@ async fn user(State(b): State<Arc<Broker>>, Path(sam): Path<String>) -> Response
 
 async fn refresh(State(b): State<Arc<Broker>>) -> Response {
     b.invalidate_caches().await;
+    b.reload_host_info();
     Json(json!({"state": "ok"})).into_response()
 }
 
