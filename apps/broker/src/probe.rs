@@ -25,11 +25,20 @@ use crate::util::sha256;
 pub trait Prober: Send + Sync {
     /// SHA-256 over the leaf certificate DER, or an error string when offline.
     async fn probe(&self, fqdn: &str, ip: Ipv4Addr, port: u16) -> Result<[u8; 32], String>;
-    /// Coarse occupancy, only from the already pinned Host identity. Older
-    /// Hosts and failed status requests return unknown rather than "free".
-    async fn busy(&self, _fqdn: &str, _ip: Ipv4Addr, _port: u16, _cert: [u8; 32]) -> Option<bool> {
-        None
+    /// Coarse occupancy and the installed PLANK version, only from the already
+    /// pinned Host identity. Older Hosts and failed status requests return
+    /// unknown rather than "free".
+    async fn server_info(&self, _fqdn: &str, _ip: Ipv4Addr, _port: u16, _cert: [u8; 32]) -> ServerInfo {
+        ServerInfo::default()
     }
+}
+
+/// What the broker reads from a pinned Host's `/serverinfo`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerInfo {
+    pub busy: Option<bool>,
+    /// `<PlankHostVersion>`, only when it is a short plain version string.
+    pub version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -98,8 +107,10 @@ impl Prober for TlsProber {
         tokio::time::timeout(self.timeout, fut).await.map_err(|_| "timeout".to_string())?
     }
 
-    async fn busy(&self, fqdn: &str, ip: Ipv4Addr, port: u16, cert: [u8; 32]) -> Option<bool> {
-        let name = ServerName::try_from(fqdn.to_string()).ok()?;
+    async fn server_info(&self, fqdn: &str, ip: Ipv4Addr, port: u16, cert: [u8; 32]) -> ServerInfo {
+        let Ok(name) = ServerName::try_from(fqdn.to_string()) else {
+            return ServerInfo::default();
+        };
         let fut = async {
             let tcp = TcpStream::connect(SocketAddr::from((ip, port))).await.ok()?;
             let mut tls = self.connector.connect(name, tcp).await.ok()?;
@@ -111,29 +122,66 @@ impl Prober for TlsProber {
             tls.write_all(request.as_bytes()).await.ok()?;
             let mut body = Vec::new();
             tls.take(16 * 1024).read_to_end(&mut body).await.ok()?;
-            parse_busy_response(&body)
+            Some(parse_server_info(&body))
         };
-        tokio::time::timeout(self.timeout, fut).await.ok().flatten()
+        tokio::time::timeout(self.timeout, fut).await.ok().flatten().unwrap_or_default()
     }
 }
 
-fn parse_busy_response(response: &[u8]) -> Option<bool> {
+fn success_body(response: &[u8]) -> Option<&str> {
     let response = std::str::from_utf8(response).ok()?;
     let (headers, body) = response.split_once("\r\n\r\n")?;
     if !headers.starts_with("HTTP/1.1 200 ") && !headers.starts_with("HTTP/1.0 200 ") {
         return None;
     }
-    let value = body.split_once("<PlankWorkstationBusy>")?.1.split_once("</PlankWorkstationBusy>")?.0;
-    match value {
+    Some(body)
+}
+
+fn xml_value<'a>(body: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    Some(body.split_once(open.as_str())?.1.split_once(close.as_str())?.0)
+}
+
+fn parse_busy_response(response: &[u8]) -> Option<bool> {
+    match xml_value(success_body(response)?, "PlankWorkstationBusy")? {
         "1" => Some(true),
         "0" => Some(false),
         _ => None,
     }
 }
 
+/// A version is shown to users: digits, letters, '.', '-', '+' only, 1-32 long.
+fn parse_version_response(response: &[u8]) -> Option<String> {
+    let v = xml_value(success_body(response)?, "PlankHostVersion")?.trim();
+    let ok = !v.is_empty()
+        && v.len() <= 32
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+    ok.then(|| v.to_string())
+}
+
+fn parse_server_info(response: &[u8]) -> ServerInfo {
+    ServerInfo { busy: parse_busy_response(response), version: parse_version_response(response) }
+}
+
 #[cfg(test)]
 mod busy_tests {
-    use super::parse_busy_response;
+    use super::{parse_busy_response, parse_version_response};
+
+    #[test]
+    fn reads_only_a_clean_version_from_successful_response() {
+        assert_eq!(
+            parse_version_response(b"HTTP/1.1 200 OK\r\n\r\n<PlankHostVersion>1.0.103.59</PlankHostVersion>"),
+            Some("1.0.103.59".to_string())
+        );
+        assert_eq!(
+            parse_version_response(b"HTTP/1.1 503 Busy\r\n\r\n<PlankHostVersion>1.0</PlankHostVersion>"),
+            None
+        );
+        assert_eq!(parse_version_response(b"HTTP/1.1 200 OK\r\n\r\n<PlankHostVersion><b>x</b></PlankHostVersion>"), None);
+        assert_eq!(parse_version_response(b"HTTP/1.1 200 OK\r\n\r\n<PlankHostVersion></PlankHostVersion>"), None);
+        assert_eq!(parse_version_response(b"HTTP/1.1 200 OK\r\n\r\n<root/>"), None);
+    }
 
     #[test]
     fn reports_only_explicit_status_from_successful_response() {
@@ -157,6 +205,7 @@ mod busy_tests {
 pub struct FakeProber {
     pub certs: std::sync::Mutex<std::collections::HashMap<String, Option<[u8; 32]>>>,
     pub busy: std::sync::Mutex<std::collections::HashMap<String, Option<bool>>>,
+    pub versions: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 #[async_trait]
@@ -168,7 +217,10 @@ impl Prober for FakeProber {
         }
     }
 
-    async fn busy(&self, fqdn: &str, _ip: Ipv4Addr, _port: u16, _cert: [u8; 32]) -> Option<bool> {
-        self.busy.lock().unwrap().get(fqdn).copied().flatten()
+    async fn server_info(&self, fqdn: &str, _ip: Ipv4Addr, _port: u16, _cert: [u8; 32]) -> ServerInfo {
+        ServerInfo {
+            busy: self.busy.lock().unwrap().get(fqdn).copied().flatten(),
+            version: self.versions.lock().unwrap().get(fqdn).cloned(),
+        }
     }
 }

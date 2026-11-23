@@ -94,6 +94,7 @@ fn harness_with(krb: FakeKerberos, tweak: impl FnOnce(&mut Config)) -> H {
     let prober = Arc::new(FakeProber {
         certs: Mutex::new(HashMap::from([(WS01.to_string(), Some([1u8; 32])), (WS02.to_string(), Some([2u8; 32]))])),
         busy: Mutex::new(HashMap::new()),
+        versions: Mutex::new(HashMap::new()),
     });
     let pins = Arc::new(PinStore::memory());
     let b = Broker::new(

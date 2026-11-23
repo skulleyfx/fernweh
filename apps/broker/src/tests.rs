@@ -146,6 +146,7 @@ fn harness_cfg(krb: FakeKerberos, tweak: impl FnOnce(&mut Config)) -> H {
     let prober = Arc::new(FakeProber {
         certs: Mutex::new(HashMap::from([(WS1.to_string(), Some([1u8; 32])), (WS2.to_string(), Some([2u8; 32]))])),
         busy: Mutex::new(HashMap::new()),
+        versions: Mutex::new(HashMap::new()),
     });
     let pins = Arc::new(PinStore::memory());
     let audit = Arc::new(Audit::memory());
@@ -632,6 +633,22 @@ async fn pin_tofu_mismatch_and_reset() {
     h.b.probe_all().await;
     let cr = h.b.connect(IP, &t, WS1, "e").await.unwrap();
     assert_eq!(cr.host_cert_sha256, hex::encode([9u8; 32]));
+}
+
+#[tokio::test]
+async fn host_version_is_listed_only_while_pinned_and_online() {
+    let h = harness();
+    let t = h.login().await;
+    h.prober.versions.lock().unwrap().insert(WS1.into(), "1.0.103.59".into());
+    let hosts = h.b.list_hosts(IP, &t).await.unwrap().hosts;
+    let ws1 = hosts.iter().find(|host| host.id == WS1).unwrap();
+    assert_eq!(ws1.plank_version.as_deref(), Some("1.0.103.59"));
+
+    h.prober.certs.lock().unwrap().insert(WS1.into(), Some([9u8; 32]));
+    h.clock.advance(Duration::from_secs(40));
+    let hosts = h.b.list_hosts(IP, &t).await.unwrap().hosts;
+    let ws1 = hosts.iter().find(|host| host.id == WS1).unwrap();
+    assert_eq!(ws1.plank_version, None, "a changed certificate must not report a version");
 }
 
 #[tokio::test]

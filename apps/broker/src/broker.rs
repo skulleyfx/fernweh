@@ -132,6 +132,8 @@ pub struct HostEntry {
     pub image_sha256: Option<String>,
     /// Short hardware label from `[host_info]`; `null` when none is known.
     pub specs: Option<String>,
+    /// Installed PLANK Host version from the last probe; `null` when unknown.
+    pub plank_version: Option<String>,
 }
 
 /// `GET /v1/hosts/{id}/image`: a small PNG, base64 inside the usual JSON.
@@ -352,6 +354,7 @@ struct State {
 pub struct HostStatus {
     pub online: bool,
     pub busy: Option<bool>,
+    pub plank_version: Option<String>,
     pub cert_sha256: Option<[u8; 32]>,
     pub pin_mismatch: bool,
     pub checked: Instant,
@@ -1325,7 +1328,7 @@ impl Broker {
         let st = match r {
             Err(e) => {
                 debug!(host = %fqdn, "probe: {e}");
-                HostStatus { online: false, busy: None, cert_sha256: None, pin_mismatch: prev_mismatch, checked: now }
+                HostStatus { online: false, busy: None, plank_version: None, cert_sha256: None, pin_mismatch: prev_mismatch, checked: now }
             }
             Ok(h) => {
                 let hexh = hex::encode(h);
@@ -1356,8 +1359,12 @@ impl Broker {
                         true
                     }
                 };
-                let busy = if mismatch { None } else { self.d.prober.busy(fqdn, ip, self.cfg.hosts.port, h).await };
-                HostStatus { online: true, busy, cert_sha256: Some(h), pin_mismatch: mismatch, checked: now }
+                let info = if mismatch {
+                    crate::probe::ServerInfo::default()
+                } else {
+                    self.d.prober.server_info(fqdn, ip, self.cfg.hosts.port, h).await
+                };
+                HostStatus { online: true, busy: info.busy, plank_version: info.version, cert_sha256: Some(h), pin_mismatch: mismatch, checked: now }
             }
         };
         self.status.write().unwrap().insert(fqdn.to_string(), st.clone());
@@ -1408,6 +1415,7 @@ impl Broker {
             reason: reason.map(str::to_string),
             image_sha256: self.thumbs.as_ref().and_then(|t| t.image(fqdn)).map(|i| i.sha256.clone()),
             specs: self.specs.read().unwrap().get(fqdn).cloned(),
+            plank_version: if online { st.and_then(|s| s.plank_version.clone()) } else { None },
         }
     }
 
