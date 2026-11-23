@@ -1073,7 +1073,18 @@ impl Broker {
         bearer: impl Into<Bearer<'a>>,
         expect: (&str, &str),
     ) -> Result<([u8; 32], String, String), ApiError> {
-        let out = self.session_proof(bearer, expect).await?;
+        self.session_with(bearer, expect, true).await
+    }
+
+    /// `session`, optionally without moving the idle clock: a client's
+    /// background refresh must not keep an unattended sign-in alive.
+    pub(crate) async fn session_with<'a>(
+        &self,
+        bearer: impl Into<Bearer<'a>>,
+        expect: (&str, &str),
+        touch: bool,
+    ) -> Result<([u8; 32], String, String), ApiError> {
+        let out = self.session_proof(bearer, expect, touch).await?;
         let user = self.user(&out.1, false).await?;
         if user.as_ref().is_none_or(|user| user.disabled) {
             self.end_session(out.0, "account_revoked").await;
@@ -1105,6 +1116,7 @@ impl Broker {
         &self,
         bearer: impl Into<Bearer<'a>>,
         expect: (&str, &str),
+        touch: bool,
     ) -> Result<([u8; 32], String, String), ApiError> {
         let bearer = bearer.into();
         let key = sha256(bearer.token.as_bytes());
@@ -1121,6 +1133,9 @@ impl Broker {
                         return Err(ApiError::Unauthorized);
                     }
                     match self.session_expired(s, now) {
+                        None if !touch => {
+                            return Ok((key, s.username.clone(), s.ccache.clone()));
+                        }
                         None => {
                             s.last_used_unix = now;
                             // Keep the idle clock on disk coarse-grained (§14.3).
@@ -1489,7 +1504,19 @@ impl Broker {
     // ------------------------------------------------------------ hosts / connect
 
     pub async fn list_hosts<'a>(&self, ip: IpAddr, bearer: impl Into<Bearer<'a>>) -> Result<HostsReply, ApiError> {
-        let (key, user, _) = self.session(bearer, ("GET", "/v1/hosts")).await?;
+        self.list_hosts_with(ip, bearer, false).await
+    }
+
+    /// `background`: a client's timed refresh. It neither moves the session's
+    /// idle clock nor renews any lease, so an unattended client still signs
+    /// out on time and a lease the client stopped keeping alive still lapses.
+    pub async fn list_hosts_with<'a>(
+        &self,
+        ip: IpAddr,
+        bearer: impl Into<Bearer<'a>>,
+        background: bool,
+    ) -> Result<HostsReply, ApiError> {
+        let (key, user, _) = self.session_with(bearer, ("GET", "/v1/hosts"), !background).await?;
         let (view, fqdns) = self.assigned(&user, false).await?;
         let mut hosts = Vec::new();
         for fqdn in &fqdns {
@@ -1501,8 +1528,9 @@ impl Broker {
             };
             hosts.push(self.entry(fqdn, ipv4, st.as_ref()));
         }
-        // Listing is a keepalive for every lease of this session from this address.
-        if let Some(c) = v4(ip) {
+        // A user's listing is a keepalive for every lease of this session from
+        // this address; a background refresh is not.
+        if let (false, Some(c)) = (background, v4(ip)) {
             self.refresh_direct(key, c, None);
             self.refresh_leases(key, c, None).await;
         }

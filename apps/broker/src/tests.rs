@@ -608,6 +608,24 @@ async fn host_list_is_a_keepalive() {
 }
 
 #[tokio::test]
+async fn background_host_list_renews_nothing() {
+    let h = harness();
+    let t = h.login().await;
+    h.b.connect(IP, &t, WS1, "e").await.unwrap();
+    // No lease refresh from a background listing.
+    let n = h.relay_calls().len();
+    assert!(h.b.list_hosts_with(IP, &t, true).await.is_ok());
+    assert_eq!(h.relay_calls().len(), n);
+    // Nor does it move the idle clock: background refreshes alone still sign out at 1 h.
+    for _ in 0..3 {
+        h.clock.advance(Duration::from_secs(1000));
+        assert!(h.b.list_hosts_with(IP, &t, true).await.is_ok());
+    }
+    h.clock.advance(Duration::from_secs(700));
+    assert_eq!(h.b.list_hosts_with(IP, &t, true).await.unwrap_err(), ApiError::Unauthorized);
+}
+
+#[tokio::test]
 async fn pin_tofu_mismatch_and_reset() {
     let h = harness();
     let t = h.login().await;

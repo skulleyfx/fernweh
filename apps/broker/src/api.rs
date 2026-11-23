@@ -345,7 +345,9 @@ async fn hosts(
     h: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let r = async { b.list_hosts(client_ip(&ci), device_bearer(&h, "GET", uri.path(), &body)?).await }.await;
+    // `?background=1`: the client's timed refresh (no idle-clock or lease renewal).
+    let background = uri.query().is_some_and(|q| q.split('&').any(|kv| kv == "background=1"));
+    let r = async { b.list_hosts_with(client_ip(&ci), device_bearer(&h, "GET", uri.path(), &body)?, background).await }.await;
     match r {
         Ok(r) => Json(r).into_response(),
         Err(e) => e.into_response(),
