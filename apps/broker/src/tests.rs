@@ -383,8 +383,8 @@ async fn auth_flow_and_reply_shapes() {
     assert_eq!(
         j,
         serde_json::json!({"hosts":[
-            {"id":WS1,"name":"ws1","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null},
-            {"id":WS2,"name":"ws2","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null}
+            {"id":WS1,"name":"ws1","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null,"plank_version":null},
+            {"id":WS2,"name":"ws2","online":true,"busy":null,"in_use_by":null,"connected_users":[],"connectable":true,"reason":null,"specs":null,"plank_version":null}
         ]})
     );
 
